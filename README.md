@@ -22,8 +22,10 @@ assets/style.css      樣式（藍色系）
 assets/app.js         主程式
 data/meta.js          考試規則設定（題數、時間、及格標準）
 data/bank.js          自編／書籍題庫（目前無資料）
-data/bank-trust.js    信託題庫（第 41～48 期官方歷屆試題）
+data/bank-trust.js    信託題庫（第 41～62 期官方歷屆試題）
 data/bank-futures.js  期貨題庫（110～115 年官方歷屆考古題，由 tools/parse_futures_md.py 產生）
+data/bank-futures-book.js      115 期貨題庫：期貨交易理論與實務 7 章 1,319 題（tools/parse_futures_bank.py 產生）
+data/bank-futures-book-law.js  115 期貨題庫：期貨交易法規 9 章 1,025 題（tools/parse_futures_bank.py 產生）
 data/papers.js        其他歷屆整份試卷（目前無資料）
 firebase-config.js    Firebase 設定（留空＝不啟用登入）
 firestore.rules       Firestore 安全規則
@@ -56,6 +58,20 @@ python3 tools/parse_trust_md.py 信託考古題
 ```
 
 會重新產生 `data/bank-trust.js`（題庫＋整份歷屆試卷）。`信託考古題/` 原始檔不會上傳到 GitHub。
+
+### 115 期貨題庫（書籍題庫 .md 檔）
+
+每章一個 .md（`期貨實務-題N.md` 或 `期貨法規-題N.md`），parser 會依檔名自動判斷科目：
+
+```bash
+python3 tools/parse_futures_bank.py "期貨題庫/期貨實務MD檔/期貨實務-題目"
+```
+
+```bash
+python3 tools/parse_futures_bank.py 期貨題庫/期貨法規MD檔
+```
+
+分別產生 `data/bank-futures-book.js`（題號 `FP-BK-章-題`）與 `data/bank-futures-book-law.js`（題號 `FL-BK-章-題`）。解析與主題分類放在 `tools/annotations/fbk-prac-*.tsv`、`fbk-law-*.tsv`（本站改寫，不使用書上原文），轉檔錯字逐題修正寫在 `fbk-fixes.tsv`。`期貨題庫/` 原始檔不會上傳到 GitHub。
 
 ## 本機預覽
 

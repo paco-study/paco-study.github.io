@@ -185,10 +185,11 @@ function paperGroup(p) { return p.era || ('民國 ' + p.yROC + ' 年（西元 ' 
 /* 原始題目 → 作答用題目（可打散選項；perm[i] = 第 i 個顯示選項對應的原始索引） */
 /* 選項互相引用（如「選項(A)(B)皆是」「以上皆非」）時不打散，避免順序錯亂 */
 function fixedOrder(raw) { return (raw.options || []).some(function (o) { return /選項|以上|上述|[皆均都](?:是|非|可|對|錯|正確|不正確|不可|有可能|可能|須考量)/.test(o); }); }
-/* 打散選項後，把解析與選項中的 (A)～(D) 代號換成畫面上的新代號 */
+/* 打散選項後，把解析與選項中的 (A)～(D) 代號換成畫面上的新代號
+   支援 (A)、（A錯）、（A、C錯）、（A、B符合）、「，A錯」等寫法 */
 function remapLetters(s, perm) {
   if (!s || perm.join('') === '0123') return s || '';
-  return String(s).replace(/([\(（])([A-D])(?=[\)）]|[錯對正誤])/g, function (m, b, c) { return b + L(perm.indexOf('ABCD'.indexOf(c))); });
+  return String(s).replace(/([\(（、，])([A-D])(?=[\)）、]|[錯對正誤符])/g, function (m, b, c) { return b + L(perm.indexOf('ABCD'.indexOf(c))); });
 }
 function toItem(raw, keepOrder, permIn) {
   var perm = permIn || (keepOrder || fixedOrder(raw) ? [0, 1, 2, 3] : shuffle([0, 1, 2, 3]));
@@ -226,11 +227,17 @@ function pastSrc(q) {
     .sort(function (a, b) { return (b.yROC || 0) - (a.yROC || 0) || (b.sess || 0) - (a.sess || 0); });
   return list.map(function (p) { return (p.yROC ? p.yROC + '年 ' : '') + '第' + p.sess + (p.sessUnit || '期'); }).join('、');
 }
-/* 未寫過題目：以題目內容判斷（同一題在不同期出現只要寫過一次就算寫過） */
-function unseenPool(id) {
+/* 未寫過題目：以題目內容判斷（同一題在不同期出現只要寫過一次就算寫過）
+   先依範圍篩選再去除重複，讓 115 題庫與歷屆考古題相同的題目在兩邊的分類都算得到 */
+function unseenRaw(id) {
   var seen = getSeen(), done = {};
   Object.keys(seen).forEach(function (k) { var r = rawById(k); if (r) done[normKey(r)] = 1; });
-  return dedup(bankOf(id)).filter(function (q) { return !done[normKey(q)]; });
+  return bankOf(id).filter(function (q) { return !done[normKey(q)]; });
+}
+function unseenPool(id, topics) {
+  var list = unseenRaw(id);
+  if (topics && topics.length) list = list.filter(function (q) { return tHit(topics, q); });
+  return dedup(list);
 }
 /* 依主題比例分層隨機抽題 */
 function stratified(pool, n) {
@@ -438,7 +445,7 @@ function navBack() {
     case 'bank': return vBank(a.id, a.topic, a.page);
     case 'hisd': return vHisDetail(a.i, a.f);
     case 'intro': return vIntro(a.id);
-    case 'custom': return vCustom(a.id);
+    case 'custom': return vCustom(a.id, a.tab);
     case 'papers': return vPapers(a.id, a.tab, a.sub);
     case 'scores': return vScores(a.id, a.f);
     case 'wrongs': return vWrongAll(a.f, a.t);
@@ -462,7 +469,7 @@ function goFrom(fr) {
   var a = (fr && fr.a) || {};
   switch (fr && fr.v) {
     case 'intro': return vIntro(a.id);
-    case 'custom': return vCustom(a.id);
+    case 'custom': return vCustom(a.id, a.tab);
     case 'papers': return vPapers(a.id, a.tab, a.sub);
     case 'marks': return vMarks(a.f || '');
     case 'wrongs': return vWrongAll(a.f, a.t);
@@ -598,7 +605,7 @@ function vHome() {
   h += '</div>';
   h += '<footer class="foot"><div class="disc"><b>資料來源與聲明：</b>'
     + '<div>信託業務專業測驗：題目全部為金研院公布之官方歷屆試題（附官方正確答案），官方送分、一題多解或已刪除之題目不納入。</div>'
-    + '<div>期貨商業務員資格測驗：歷屆考古題為證基會公布之 110～115 年試題（附官方答案）；題庫陸續建置中。</div>'
+    + '<div>期貨商業務員資格測驗：歷屆考古題為證基會公布之 110～115 年試題（附官方答案）；另收錄 115 年期貨商業務員題庫之期貨交易法規、期貨交易理論與實務題目（依書本答案），解析為本站改寫。</div>'
     + '<div class="i">考試制度依主辦單位最新電腦應試簡章設定（資料更新：' + esc(META.updated) + '）。</div>'
     + '<div class="i">官方歷屆試題之答案依主辦單位公布之正確答案；解析與主題分類為本站依測驗範圍整理，僅供學習參考。</div>'
     + '<div class="i">早期試題若涉及已修正法規，請以最新法規為準；實際規定以主辦單位公告為準。</div></div>';
@@ -639,49 +646,51 @@ function vIntro(id) {
 }
 
 /* ================= 自訂練習 ================= */
+/* 兩個頁籤：all＝全部題目（歷屆＋115 題庫），unseen＝只出還沒寫過的題目；兩者都可選題數、順序、範圍 */
 var custom = null;
-function vCustom(id) {
+function vCustom(id, tab) {
+  tab = tab === 'unseen' ? 'unseen' : 'all';
   /* 題數與實際出題一致：同一主題內內容相同的重複題（歷屆常重複出現）只算一次 */
-  var e = examById(id), pool = dedup(bankOf(id)), bySub = {}, subs = [], seen = {}, cnt = {}, dup = {};
-  bankOf(id).forEach(function (q) {
-    var s = q.subject || '', key = tKey(q), dk = key + '\u0001' + normKey(q);
-    if (dup[dk]) return; dup[dk] = 1;
-    cnt[key] = (cnt[key] || 0) + 1;
+  var e = examById(id), full = bankOf(id), bySub = {}, subs = [], order = {};
+  full.forEach(function (q) {
+    var s = q.subject || '', key = tKey(q);
     if (!(s in bySub)) { bySub[s] = []; subs.push(s); }
-    if (!seen[key]) { seen[key] = 1; bySub[s].push(q.topic); }
+    if (!(key in order)) { order[key] = bySub[s].length; bySub[s].push(q.topic); }
   });
-  custom = { id: id, n: 20, topics: [], ordered: false, utopics: [] };
-  var h = '<div class="panel ' + hueCls(e) + '"><span class="ebadge">' + esc(e.badge) + '</span>' + pacoSay('happy', '自由選擇想練習的題數和分類！範圍也可多選唷！', 'panel-paco') + '<h2>自訂練習｜' + esc(e.short) + '</h2>'
-    + '<p class="admin">不計時 ─ 每題作答後立即顯示解析，適合分主題複習（題庫共 ' + pool.length + ' 題）</p>'
-    + '<div class="flabel">練習題數</div><div class="seg" id="segN">'
+  var upool = unseenPool(id), un = upool.length;
+  var src = tab === 'unseen' ? unseenRaw(id) : full, cnt = {}, dup = {}, total = 0;
+  src.forEach(function (q) {
+    var key = tKey(q), dk = key + '\u0001' + normKey(q);
+    if (dup[dk]) return; dup[dk] = 1;
+    cnt[key] = (cnt[key] || 0) + 1; total++;
+  });
+  total = tab === 'unseen' ? un : dedup(full).length; /* 總題數以整體去重計算（歷屆與 115 題庫重複的題目只算一次） */
+  custom = { id: id, tab: tab, n: 20, topics: [], ordered: false };
+  var isU = tab === 'unseen';
+  var h = '<div class="panel ' + hueCls(e) + '"><span class="ebadge">' + esc(e.badge) + '</span>'
+    + pacoSay(isU ? 'study' : 'happy', isU ? '只出你還沒寫過的題目，一樣可以選題數和範圍唷！' : '自由選擇想練習的題數和分類！範圍也可多選唷！', 'panel-paco')
+    + '<h2>自訂練習｜' + esc(e.short) + '</h2>'
+    + '<div class="bankf ctab"><button class="' + (isU ? '' : 'on') + '" data-act="cTab" data-id="' + id + '" data-tab="all">📚 全部題目（' + dedup(full).length + '）</button>'
+    + '<button class="' + (isU ? 'on' : '') + '" data-act="cTab" data-id="' + id + '" data-tab="unseen">✨ 未寫過題目（' + un + '）</button></div>'
+    + '<p class="admin">不計時 ─ 每題作答後立即顯示解析，' + (isU ? '只從還沒寫過的題目出題（同一題在不同期出現，寫過一次就算寫過）' : '適合分主題複習') + '（可出題 ' + total + ' 題）</p>';
+  if (isU && !un) {
+    h += '<p class="notice">所有題目都寫過了，太厲害了！可以切到「全部題目」複習，或到錯題本加強。</p>'
+      + '<div class="pactions"><button class="btn btn-ghost btn-lg" data-act="home">返回</button></div></div>';
+    setHTML(h); setView('custom', { id: id, tab: tab }); return;
+  }
+  h += '<div class="flabel">練習題數</div><div class="seg" id="segN">'
     + [10, 20, 30, 40, 50, 60, 70, 80, 90, 100].map(function (n) { return '<button data-act="setN" data-n="' + n + '"' + (n === 20 ? ' class="on"' : '') + '>' + n + ' 題</button>'; }).join('')
     + '<button data-act="setN" data-n="0">全部範圍</button></div>'
     + '<div class="flabel">題目順序</div><div class="seg" id="segO"><button class="on" data-act="setOrd" data-o="0">隨機打散</button><button data-act="setOrd" data-o="1">照原本順序（含選項）</button></div>'
     + '<div class="flabel">練習範圍（不選＝全部主題）</div>';
-  var upool = unseenPool(id), un = upool.length;
-  h += '<div class="unseen-row"><button class="btn btn-pri unseen-btn" id="unseenBtn" data-act="unseenOpen"' + (un ? '' : ' disabled') + '>✨ 未寫過題目（' + un + '）</button>'
-    + '<span class="mkhint">' + (un ? '點選後可再挑分類，練習還沒寫過的題目' : '所有題目都寫過了，太厲害了！') + '</span></div>';
-  if (un) {
-    var ubySub = {}, usubs = [], ucnt = {};
-    upool.forEach(function (q) {
-      var s = q.subject || '', key = tKey(q);
-      if (!(s in ubySub)) { ubySub[s] = []; usubs.push(s); }
-      if (!ucnt[key]) { ucnt[key] = 0; ubySub[s].push(q.topic); }
-      ucnt[key]++;
-    });
-    h += '<div class="unseen-box" id="unseenBox" hidden><div class="flabel">未寫過題目的分類（不選＝全部）</div>';
-    usubs.forEach(function (s) {
-      if (s) h += '<div class="subhead">' + esc(s) + '</div>';
-      h += '<div class="tchips">' + ubySub[s].sort(function (a, b) { return bySub[s].indexOf(a) - bySub[s].indexOf(b); }).map(function (t) { var sh = tShort(t), k = s + '||' + t; return '<button data-act="tgUTopic" data-t="' + esc(k) + '" data-n="' + ucnt[k] + '">' + (sh.no ? '<i>' + sh.no + '</i>' : '') + esc(sh.name) + '（' + ucnt[k] + '）</button>'; }).join('') + '</div>';
-    });
-    h += '<div class="unseen-act"><button class="btn btn-pri" id="unseenGo" data-act="startUnseen" data-id="' + id + '">開始練習未寫過題目（' + un + ' 題）</button></div></div>';
-  }
   subs.forEach(function (s) {
+    var ts = bySub[s].filter(function (t) { return cnt[s + '||' + t]; });
+    if (!ts.length) return;
     if (s) h += '<div class="subhead">' + esc(s) + '</div>';
-    h += '<div class="tchips">' + bySub[s].map(function (t) { var sh = tShort(t), k = s + '||' + t; return '<button data-act="tgTopic" data-t="' + esc(k) + '">' + (sh.no ? '<i>' + sh.no + '</i>' : '') + esc(sh.name) + '（' + cnt[k] + '）</button>'; }).join('') + '</div>';
+    h += '<div class="tchips">' + ts.map(function (t) { var sh = tShort(t), k = s + '||' + t; return '<button data-act="tgTopic" data-t="' + esc(k) + '">' + (sh.no ? '<i>' + sh.no + '</i>' : '') + esc(sh.name) + '（' + cnt[k] + '）</button>'; }).join('') + '</div>';
   });
-  h += '<div class="pactions"><button class="btn btn-pri btn-lg" data-act="startCustom">開始練習</button><button class="btn btn-ghost btn-lg" data-act="home">返回</button></div></div>';
-  setHTML(h); setView('custom', { id: id });
+  h += '<div class="pactions"><button class="btn btn-pri btn-lg" data-act="startCustom">' + (isU ? '開始練習未寫過題目' : '開始練習') + '</button><button class="btn btn-ghost btn-lg" data-act="home">返回</button></div></div>';
+  setHTML(h); setView('custom', { id: id, tab: tab });
 }
 
 /* ================= 歷屆考題／書籍題庫 ================= */
@@ -1284,6 +1293,7 @@ var ACT = {
   back: function () { navBack(); },
   intro: function (d) { vIntro(d.id); },
   custom: function (d) { vCustom(d.id); },
+  cTab: function (d) { vCustom(d.id, d.tab); },
   papers: function (d) { pushNav(); vPapers(d.id); },
   pTab: function (d) { vPapers(d.id, d.tab, d.sub || ''); },
   bankOpen: function (d) { pushNav(); vBank(d.id, '', 0); },
@@ -1332,6 +1342,7 @@ var ACT = {
     if (i >= 0) custom.topics.splice(i, 1); else custom.topics.push(d.t);
   },
   startCustom: function () {
+    if (custom.tab === 'unseen') return ACT.startUnseen({ id: custom.id, topics: custom.topics.slice(), n: custom.n, ordered: custom.ordered });
     var e = examById(custom.id), pool = bankOf(custom.id);
     if (custom.topics.length) pool = pool.filter(function (q) { return tHit(custom.topics, q); });
     pool = dedup(pool);
@@ -1339,23 +1350,14 @@ var ACT = {
     if (!n) return;
     makeSession(custom.id, 'practice', drawQuestions(e, n, { topics: custom.topics.length ? custom.topics.slice() : null, ordered: custom.ordered }), {});
   },
-  unseenOpen: function (d, t) {
-    var box = document.getElementById('unseenBox'); if (!box) return;
-    box.hidden = !box.hidden; t.classList.toggle('on', !box.hidden);
-  },
-  tgUTopic: function (d, t) {
-    t.classList.toggle('on');
-    var i = custom.utopics.indexOf(d.t);
-    if (i >= 0) custom.utopics.splice(i, 1); else custom.utopics.push(d.t);
-    var n = 0;
-    document.querySelectorAll('#unseenBox .tchips button').forEach(function (b) { if (!custom.utopics.length || b.classList.contains('on')) n += +b.getAttribute('data-n'); });
-    document.getElementById('unseenGo').textContent = '開始練習未寫過題目（' + n + ' 題）';
-  },
+  /* 未寫過題目：n＝題數（0＝全部）、ordered＝照原本順序 */
   startUnseen: function (d) {
-    var tp = d.topics || (custom && custom.id === d.id ? custom.utopics.slice() : []);
-    var list = unseenPool(d.id).filter(function (q) { return !tp.length || tHit(tp, q); });
-    if (!list.length) return vCustom(d.id);
-    makeSession(d.id, 'practice', shuffle(list).map(function (q) { return toItem(q); }), { type: 'unseen', utopics: tp });
+    var tp = d.topics || [], n = +d.n || 0, ord = !!d.ordered;
+    var list = unseenPool(d.id, tp);
+    if (!list.length) return vCustom(d.id, 'unseen');
+    var k = n ? Math.min(n, list.length) : list.length;
+    var qs = ord ? list.slice(0, k).map(function (q) { return toItem(q, true); }) : stratified(list, k).map(function (q) { return toItem(q); });
+    makeSession(d.id, 'practice', qs, { type: 'unseen', utopics: tp, un: n, uo: ord ? 1 : 0 });
   },
   startPaper: function (d) {
     var p = paperById(d.paper); if (!p) return;
@@ -1438,7 +1440,7 @@ var ACT = {
     if (S.type === 'wrong') return ACT.wrongStart({ id: S.examId, s: S.wrongScope || 'all' });
     if (S.type === 'chapter') { var q0 = S.qs[0]; return ACT.bookChap({ id: S.examId, t: q0.topic, sub: q0.subject }); }
     if (S.type === 'map') return ACT.mapGo({ id: S.examId, t: S.mapTopic });
-    if (S.type === 'unseen') return ACT.startUnseen({ id: S.examId, topics: S.utopics || [] });
+    if (S.type === 'unseen') return ACT.startUnseen({ id: S.examId, topics: S.utopics || [], n: S.un || 0, ordered: !!S.uo });
     if (S.mode === 'mock') return ACT.startMock({ id: S.examId });
     var pool = dedup(bankOf(S.examId));
     makeSession(S.examId, 'practice', drawQuestions(e, Math.min(S.total, pool.length), {}), {});
