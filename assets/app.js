@@ -6,6 +6,10 @@
 
 var META = window.__META__ || null;
 var BANK = window.__BANK__ || {};
+/* CBT 精選題庫：各章精選題號（前半段同類聚焦、後半段隨機混雜）（data/cbt.js） */
+var CBT = window.__CBT__ || { sets: {} };
+function cbtOf(id) { return (CBT.sets || {})[id] || []; }
+function cbtCount(id) { return cbtOf(id).reduce(function (s, c) { return s + c.ids.length; }, 0); }
 var PAPERS = window.__PAPERS__ || [];
 var FB_CONFIG = window.__FIREBASE__ || null;
 var app = document.getElementById('app');
@@ -646,10 +650,11 @@ function vIntro(id) {
 }
 
 /* ================= 自訂練習 ================= */
-/* 兩個頁籤：all＝全部題目（歷屆＋115 題庫），unseen＝只出還沒寫過的題目；兩者都可選題數、順序、範圍 */
+/* 頁籤：all＝全部題目（歷屆＋115 題庫），unseen＝只出還沒寫過的題目，cbt＝CBT 精選題庫（有資料的考科才顯示） */
 var custom = null;
 function vCustom(id, tab) {
-  tab = tab === 'unseen' ? 'unseen' : 'all';
+  tab = tab === 'unseen' || (tab === 'cbt' && cbtCount(id)) ? tab : 'all';
+  if (tab === 'cbt') return vCustomCbt(id);
   /* 題數與實際出題一致：同一主題內內容相同的重複題（歷屆常重複出現）只算一次 */
   var e = examById(id), full = bankOf(id), bySub = {}, subs = [], order = {};
   full.forEach(function (q) {
@@ -671,7 +676,7 @@ function vCustom(id, tab) {
     + pacoSay(isU ? 'study' : 'happy', isU ? '只出你還沒寫過的題目，一樣可以選題數和範圍唷！' : '自由選擇想練習的題數和分類！範圍也可多選唷！', 'panel-paco')
     + '<h2>自訂練習｜' + esc(e.short) + '</h2>'
     + '<div class="bankf ctab"><button class="' + (isU ? '' : 'on') + '" data-act="cTab" data-id="' + id + '" data-tab="all">📚 全部題目（' + dedup(full).length + '）</button>'
-    + '<button class="' + (isU ? 'on' : '') + '" data-act="cTab" data-id="' + id + '" data-tab="unseen">✨ 未寫過題目（' + un + '）</button></div>'
+    + '<button class="' + (isU ? 'on' : '') + '" data-act="cTab" data-id="' + id + '" data-tab="unseen">✨ 未寫過題目（' + un + '）</button>' + cbtTabBtn(id, false) + '</div>'
     + '<p class="admin">不計時 ─ 每題作答後立即顯示解析，' + (isU ? '只從還沒寫過的題目出題（同一題在不同期出現，寫過一次就算寫過）' : '適合分主題複習') + '（可出題 ' + total + ' 題）</p>';
   if (isU && !un) {
     h += '<p class="notice">所有題目都寫過了，太厲害了！可以切到「全部題目」複習，或到錯題本加強。</p>'
@@ -691,6 +696,31 @@ function vCustom(id, tab) {
   });
   h += '<div class="pactions"><button class="btn btn-pri btn-lg" data-act="startCustom">' + (isU ? '開始練習未寫過題目' : '開始練習') + '</button><button class="btn btn-ghost btn-lg" data-act="home">返回</button></div></div>';
   setHTML(h); setView('custom', { id: id, tab: tab });
+}
+
+function cbtTabBtn(id, on) {
+  var n = cbtCount(id);
+  return n ? '<button class="' + (on ? 'on' : '') + '" data-act="cTab" data-id="' + id + '" data-tab="cbt">🎯 CBT 精選（' + n + '）</button>' : '';
+}
+/* CBT 精選：從 115 題庫各章精選約一半題目；照精選順序時，前半段同題型連續作答、後半段題型打散 */
+function vCustomCbt(id) {
+  var e = examById(id), chs = cbtOf(id), all = BANK[id] || [];
+  custom = { id: id, tab: 'cbt', n: 0, chaps: [], ordered: true };
+  var h = '<div class="panel ' + hueCls(e) + '"><span class="ebadge">' + esc(e.badge) + '</span>'
+    + pacoSay('cheer', '精選高頻題型：前半段同類題連續練，後半段打散模擬實戰！', 'panel-paco')
+    + '<h2>自訂練習｜' + esc(e.short) + '</h2>'
+    + '<div class="bankf ctab"><button data-act="cTab" data-id="' + id + '" data-tab="all">📚 全部題目（' + dedup(all).length + '）</button>'
+    + '<button data-act="cTab" data-id="' + id + '" data-tab="unseen">✨ 未寫過題目（' + unseenPool(id).length + '）</button>' + cbtTabBtn(id, true) + '</div>'
+    + '<p class="admin">不計時 ─ 每題作答後立即顯示解析。題目全部出自 115 題庫，每章精選約一半，優先保留 110～115 年歷屆試題出現過的題型（共 ' + cbtCount(id) + ' 題）</p>'
+    + '<div class="flabel">練習題數</div><div class="seg" id="segN">'
+    + [10, 20, 30, 40, 50].map(function (n) { return '<button data-act="setN" data-n="' + n + '">' + n + ' 題</button>'; }).join('')
+    + '<button class="on" data-act="setN" data-n="0">整章全部</button></div>'
+    + '<div class="flabel">題目順序</div><div class="seg" id="segO"><button class="on" data-act="setOrd" data-o="1">精選順序（同類聚焦 → 隨機混雜）</button><button data-act="setOrd" data-o="0">隨機打散</button></div>'
+    + '<div class="flabel">章節（不選＝全部章節）</div><div class="tchips">'
+    + chs.map(function (c) { return '<button data-act="tgChap" data-c="' + c.c + '"><i>' + c.c + '</i>' + esc(c.t) + '（' + c.ids.length + '）</button>'; }).join('') + '</div>'
+    + '<p class="admin">精選順序：每章前 ' + chs.map(function (c) { return c.nf; }).join('／') + ' 題為同類聚焦，其餘為隨機混雜（依章節順序）。</p>'
+    + '<div class="pactions"><button class="btn btn-pri btn-lg" data-act="startCustom">開始練習 CBT 精選</button><button class="btn btn-ghost btn-lg" data-act="home">返回</button></div></div>';
+  setHTML(h); setView('custom', { id: id, tab: 'cbt' });
 }
 
 /* ================= 歷屆考題／書籍題庫 ================= */
@@ -760,7 +790,7 @@ function sessionMode() {
     if (S.type === 'weighted') return '模擬考 ─ ' + ((examById(S.examId) || {}).bookName || '書籍題庫');
     return S.src && S.src !== 'all' ? '模擬考 ─ ' + srcName(S.src) : '綜合模擬考';
   }
-  return { marks: '收藏題練習', wrong: '錯題重練', chapter: '分章練習', map: '學習地圖', unseen: '未寫過題目' }[S.type] || '練習模式';
+  return { marks: '收藏題練習', wrong: '錯題重練', chapter: '分章練習', map: '學習地圖', unseen: '未寫過題目', cbt: 'CBT 精選' }[S.type] || '練習模式';
 }
 function vExam() {
   var e = examById(S.examId), q = S.qs[S.idx], mock = S.mode === 'mock';
@@ -1341,7 +1371,13 @@ var ACT = {
     var i = custom.topics.indexOf(d.t);
     if (i >= 0) custom.topics.splice(i, 1); else custom.topics.push(d.t);
   },
+  tgChap: function (d, t) {
+    t.classList.toggle('on');
+    var c = +d.c, i = custom.chaps.indexOf(c);
+    if (i >= 0) custom.chaps.splice(i, 1); else custom.chaps.push(c);
+  },
   startCustom: function () {
+    if (custom.tab === 'cbt') return ACT.startCbt({ id: custom.id, chaps: custom.chaps.slice(), n: custom.n, ordered: custom.ordered });
     if (custom.tab === 'unseen') return ACT.startUnseen({ id: custom.id, topics: custom.topics.slice(), n: custom.n, ordered: custom.ordered });
     var e = examById(custom.id), pool = bankOf(custom.id);
     if (custom.topics.length) pool = pool.filter(function (q) { return tHit(custom.topics, q); });
@@ -1349,6 +1385,16 @@ var ACT = {
     var n = custom.n === 0 ? pool.length : Math.min(custom.n, pool.length);
     if (!n) return;
     makeSession(custom.id, 'practice', drawQuestions(e, n, { topics: custom.topics.length ? custom.topics.slice() : null, ordered: custom.ordered }), {});
+  },
+  /* CBT 精選：chaps＝章號（空＝全部）、n＝題數（0＝全部）、ordered＝精選順序（選項也不打散） */
+  startCbt: function (d) {
+    var chs = cbtOf(d.id).filter(function (c) { return !d.chaps.length || d.chaps.indexOf(c.c) >= 0; });
+    var list = [];
+    chs.forEach(function (c) { c.ids.forEach(function (i) { var r = rawById(i); if (r) list.push(r); }); });
+    if (!list.length) return;
+    var n = +d.n || 0, k = n ? Math.min(n, list.length) : list.length, ord = !!d.ordered;
+    var qs = ord ? list.slice(0, k).map(function (q) { return toItem(q, true); }) : shuffle(list).slice(0, k).map(function (q) { return toItem(q); });
+    makeSession(d.id, 'practice', qs, { type: 'cbt', cch: d.chaps, cn: n, co: ord ? 1 : 0 });
   },
   /* 未寫過題目：n＝題數（0＝全部）、ordered＝照原本順序 */
   startUnseen: function (d) {
@@ -1440,6 +1486,7 @@ var ACT = {
     if (S.type === 'wrong') return ACT.wrongStart({ id: S.examId, s: S.wrongScope || 'all' });
     if (S.type === 'chapter') { var q0 = S.qs[0]; return ACT.bookChap({ id: S.examId, t: q0.topic, sub: q0.subject }); }
     if (S.type === 'map') return ACT.mapGo({ id: S.examId, t: S.mapTopic });
+    if (S.type === 'cbt') return ACT.startCbt({ id: S.examId, chaps: S.cch || [], n: S.cn || 0, ordered: !!S.co });
     if (S.type === 'unseen') return ACT.startUnseen({ id: S.examId, topics: S.utopics || [], n: S.un || 0, ordered: !!S.uo });
     if (S.mode === 'mock') return ACT.startMock({ id: S.examId });
     var pool = dedup(bankOf(S.examId));
