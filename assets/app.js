@@ -386,6 +386,7 @@ function mergeBy(key, a, b) {
 
 /* ================= Session ================= */
 function makeSession(examId, mode, qs, extra) {
+  if (flagGuard(function () { makeSession(examId, mode, qs, extra); })) return;
   var e = examById(examId);
   S = { examId: examId, mode: mode, qs: qs, picked: fill(qs.length, null), flags: fill(qs.length, false), shown: fill(qs.length, false),
     idx: 0, total: qs.length, startTs: Date.now(), done: false,
@@ -469,6 +470,19 @@ function guardLeave(fn) {
   }
   fn();
 }
+/* 已交卷的測驗仍有標記題時，離開（回首頁、開始新測驗）前先確認，避免標記被清除 */
+var pendingFlagLeave = null;
+function flagGuard(fn) {
+  var n = (S && S.done && S.flags) ? curFlags(S).length : 0;
+  if (!n) return false;
+  pendingFlagLeave = fn;
+  openModal('要清除本次的標記題嗎？', '<p>這次測驗還有 <b class="num">' + n + '</b> 題標記，離開後標記會被清除。</p>'
+    + '<p>想保留的話，可以先「加入收藏再離開」，之後從導航列「收藏」複習。</p>',
+    '<button class="btn btn-ghost" data-act="modalClose">留在這裡</button>'
+    + '<button class="btn btn-ghost" data-act="flagLeave" data-save="1">加入收藏再離開</button>'
+    + '<button class="btn btn-danger" data-act="flagLeave">清除標記並離開</button>');
+  return true;
+}
 function goFrom(fr) {
   var a = (fr && fr.a) || {};
   switch (fr && fr.v) {
@@ -538,6 +552,10 @@ function markBtn(id, act, extra) {
   var on = isMarked(id);
   return '<button class="qmark' + (on ? ' on' : '') + '" data-act="' + act + '" data-id="' + esc(id) + '"' + (extra || '') + ' title="收藏複習：永久保存，可從導航列「收藏」隨時回顧">' + (on ? '★ 已收藏' : '☆ 收藏') + '</button>';
 }
+/* 交卷後檢討：本次測驗第 i 題的標記開關 */
+function flagBtn(i, on) {
+  return '<button class="qflag' + (on ? ' on' : '') + '" data-act="rvFlag" data-q="' + i + '" title="標記待檢查：可在導航列「標記」集中複習">' + (on ? '🚩 已標記' : '🚩 標記') + '</button>';
+}
 function tags(item) {
   return (item.subject ? '<span class="qtag">' + esc(item.subject) + '</span>' : '') + '<span class="qtag">' + esc(item.topic) + '</span>';
 }
@@ -548,6 +566,7 @@ function demoExams() {
   return (META.exams || []).filter(function (e) { var b = bankOf(e.id); return b.length && b.every(function (q) { return /^DEMO-/.test(q.id); }); });
 }
 function vHome() {
+  if (flagGuard(vHome)) return;
   clearInterval(timerId); timerId = null; S = null; sheetOpen = false; NAV = []; setView('home');
   if (!META) { setHTML('<div class="panel" style="text-align:center"><h2>題庫建置中</h2><p class="notice">資料尚未載入，請稍後重新整理。</p></div>'); return; }
   var saved = store.get(KEY.ses, null), his = store.get(KEY.his, []), h = '';
@@ -878,6 +897,7 @@ function vResults() {
   });
   h += '</div><div class="racts"><button class="btn btn-pri btn-lg" data-act="review" data-f="wrong">錯題檢討（' + (wrong + skip) + '）</button>'
     + '<button class="btn btn-ghost btn-lg" data-act="review" data-f="all">全部題目檢討</button>'
+    + (curFlags().length ? '<button class="btn btn-ghost btn-lg" data-act="navFlags">🚩 標記題檢討（' + curFlags().length + '）</button>' : '')
     + '<button class="btn btn-ghost btn-lg" data-act="retryAllAsk">整份重新作答（同題）</button>'
     + '<button class="btn btn-ghost btn-lg" data-act="again">再測一次（重新抽題）</button>'
     + '<button class="btn btn-ghost btn-lg" data-act="home">回首頁</button></div></div>';
@@ -885,11 +905,11 @@ function vResults() {
 }
 
 /* ================= 檢討 ================= */
-function reviewCard(item, no, picked, markAttr) {
-  var ok = picked === item.ans;
+function reviewCard(item, no, picked, markAttr, flagIdx) {
+  var ok = picked === item.ans, fl = flagIdx != null && S && S.flags;
   return '<div class="rcard ' + (ok ? 'correct-card' : 'wrong-card') + '"><div class="rhead"><span class="qno num" style="font-size:15px">第 ' + no + ' 題</span>'
     + '<span class="st ' + (picked == null ? 'skip">未作答' : (ok ? 'ok">答對' : 'bad">答錯')) + '</span>' + tags(item)
-    + (markAttr ? '<span class="qbtns">' + markBtn(item.id, 'markId') + '</span>' : '') + '</div>'
+    + (markAttr || fl ? '<span class="qbtns">' + (fl ? flagBtn(flagIdx, S.flags[flagIdx]) : '') + (markAttr ? markBtn(item.id, 'markId') : '') + '</span>' : '') + '</div>'
     + '<p class="ovq">' + esc(item.q) + '</p>' + optionRows(item, picked, true) + '</div>';
 }
 function vReview() {
@@ -898,7 +918,7 @@ function vReview() {
     + '<div class="tabs"><button class="' + (reviewFilter === 'wrong' ? 'on' : '') + '" data-act="rf" data-f="wrong">只看錯題</button><button class="' + (reviewFilter === 'all' ? 'on' : '') + '" data-act="rf" data-f="all">全部題目</button></div></div>';
   var n = 0;
   S.qs.forEach(function (q, i) {
-    if (reviewFilter === 'all' || S.picked[i] !== q.ans) { n++; h += reviewCard(q, i + 1, S.picked[i], true); }
+    if (reviewFilter === 'all' || S.picked[i] !== q.ans) { n++; h += reviewCard(q, i + 1, S.picked[i], true, i); }
   });
   if (!n) h += '<div class="panel empty">' + paco('cheer', 'empty-paco') + '<h2>全數答對！</h2><p class="notice">本次作答沒有錯題，繼續保持。</p></div>';
   h += '<div class="racts"><button class="btn btn-pri" data-act="toResults">← 回成績單</button><button class="btn btn-ghost" data-act="again">再測一次</button><button class="btn btn-ghost" data-act="home">回首頁</button></div></div>';
@@ -1025,7 +1045,8 @@ function flagCards(src, inExam) {
     var q = src.qs[i], pk = src.picked[i], practice = src.mode === 'practice', revealed = src.done || (practice && src.shown[i]);
     h += '<div class="ovcard fcard ' + hueCls(e) + '"><div class="ovhead"><span class="mbadge">第 ' + (i + 1) + ' 題</span>' + tags(q)
       + '<span class="fst ' + (pk == null ? 'no' : 'yes') + '">' + (pk == null ? '未作答' : '已作答') + '</span><span class="sp"></span>'
-      + (src.done ? '' : '<button class="ovx" data-act="flagOff" data-q="' + i + '">取消標記</button>') + (inExam && !src.done ? '<button class="ovgo" data-act="flagJump" data-i="' + i + '">跳到此題 →</button>' : '') + '</div>'
+      + '<span class="qbtns">' + (src.done ? flagBtn(i, true) : '<button class="ovx" data-act="flagOff" data-q="' + i + '">取消標記</button>') + markBtn(q.id, 'markId') + '</span>'
+      + (inExam && !src.done ? '<button class="ovgo" data-act="flagJump" data-i="' + i + '">跳到此題 →</button>' : '') + '</div>'
       + '<p class="ovq">' + esc(q.q) + '</p>';
     if (src.done) h += optionRows(q, pk, true);
     else {
@@ -1052,7 +1073,7 @@ function refreshFlags() {
 function vFlags() {
   NAV = [];
   var src = flagSrc(), fl = curFlags(src), e = src ? examById(src.examId) : null;
-  var h = pageHead(ICON.flag + '標記', '考試時不確定的題目，按「🚩 標記」就會收在這裡；完成考試並檢討後回到首頁，這些標記會自動清除。', 'study');
+  var h = pageHead(ICON.flag + '標記', '考試時不確定的題目，按「🚩 標記」就會收在這裡；交卷後檢討時也能新增或取消標記。離開本次測驗時標記會清除，清除前會先提醒你確認。', 'study');
   if (!fl.length) {
     setHTML(h + '<div class="mempty">' + pacoSay('study', '目前沒有標記的題目。作答時遇到沒把握的題目，按右上角的「🚩 標記」（或鍵盤 F）就可以先記下來。', 'empty-say') + '</div>');
     setView('flags', {}); return;
@@ -1457,7 +1478,9 @@ var ACT = {
   sheet: function () { sheetOpen = !sheetOpen; vExam(); },
   retryQ: function () { if (S.mode === 'practice') { S.picked[S.idx] = null; S.shown[S.idx] = false; saveSession(); vExam(); } },
   retryAllAsk: function () {
-    openModal('整份重新作答？', '<p>將清空這份試卷的所有作答' + (S.mode === 'mock' ? '並重新計時' : '') + '，題目維持同一份。</p>',
+    var fln = curFlags().length;
+    openModal('整份重新作答？', '<p>將清空這份試卷的所有作答' + (S.mode === 'mock' ? '並重新計時' : '') + '，題目維持同一份。'
+      + (fln ? '<br><b>提醒：目前 <span class="num">' + fln + '</span> 題標記也會一併清除。</b>' : '') + '</p>',
       '<button class="btn btn-ghost" data-act="modalClose">取消</button><button class="btn btn-pri" data-act="retryAll">重新作答</button>');
   },
   retryAll: function () {
@@ -1545,7 +1568,22 @@ var ACT = {
   },
   flagJump: function (d) { document.getElementById('movl').hidden = true; S.idx = +d.i; sheetOpen = false; saveSession(); vExam(); },
 
-  modalClose: function () { closeModal(); },
+  modalClose: function () { closeModal(); pendingFlagLeave = null; },
+  rvFlag: function (d) {
+    if (!S || !S.flags) return;
+    var i = +d.q, on = !S.flags[i];
+    S.flags[i] = on;
+    if (curView === 'flags') return refreshFlags();
+    document.querySelectorAll('[data-act="rvFlag"]').forEach(function (b) { if (+b.dataset.q === i) { b.classList.toggle('on', on); b.textContent = on ? '🚩 已標記' : '🚩 標記'; } });
+    updateFab();
+  },
+  flagLeave: function (d) {
+    closeModal();
+    if (d.save && S) curFlags(S).forEach(function (i) { if (!isMarked(S.qs[i].id)) toggleMark(S.qs[i]); });
+    var f = pendingFlagLeave; pendingFlagLeave = null;
+    clearInterval(timerId); timerId = null; S = null; updateFab();
+    if (f) f();
+  },
   login: function () {
     if (!fb.auth) return;
     fb.auth.signInWithPopup(new firebase.auth.GoogleAuthProvider()).catch(function (e) {
@@ -1558,6 +1596,10 @@ var ACT = {
   acctMenu: function () { var p = document.getElementById('acctpop'); if (p) p.hidden = !p.hidden; }
 };
 
+/* 已交卷但仍有標記題時，關閉或重新整理分頁前由瀏覽器提醒（標記只存在本次畫面中） */
+window.addEventListener('beforeunload', function (e) {
+  if (S && S.done && S.flags && curFlags(S).length) { e.preventDefault(); e.returnValue = ''; }
+});
 document.addEventListener('click', function (e) {
   var pop = document.getElementById('acctpop');
   if (pop && !pop.hidden && !e.target.closest('#acct')) pop.hidden = true;
