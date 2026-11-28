@@ -159,6 +159,8 @@ def main(src, dst=None):
                     'difficulty': 2, 'q': q['q'], 'options': q['options'], 'answer': q['answer'],
                     'explain': ['', '', '', ''], 'note': a['note'] if a else '',
                     'src': '115 期貨商業務員題庫｜%s 第 %d 章 %s 第 %d 題' % (K['book'], ch, CHAPTERS.get(ch, ''), q['no'])}
+            if a and a['code'] in topics.get(EXAM, {}):
+                item['cat'] = topics[EXAM][a['code']]  # 與歷屆考古題相同的主題分類（綜合模擬考配題用）
             if a and a['nv']:
                 item['nv'] = 1
             imgs = []

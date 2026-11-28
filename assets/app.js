@@ -14,7 +14,7 @@ var PAPERS = window.__PAPERS__ || [];
 var FB_CONFIG = window.__FIREBASE__ || null;
 var app = document.getElementById('app');
 
-var KEY = { ses: 'tfe.session.v1', his: 'tfe.history.v1', wrong: 'tfe.wrong.v1', marks: 'tfe.marks.v1', seen: 'tfe.seen.v1', papers: 'tfe.papers.v1' };
+var KEY = { ses: 'tfe.session.v1', his: 'tfe.history.v1', wrong: 'tfe.wrong.v1', marks: 'tfe.marks.v1', seen: 'tfe.seen.v1', papers: 'tfe.papers.v1', mopt: 'tfe.mockopt.v1' };
 var HIS_MAX = 60, HIS_DETAIL = 30, BANK_PG = 50, WRONG_MAX = 3000;
 
 var S = null;               // 目前的測驗 session
@@ -297,24 +297,71 @@ function drawWeighted(examId, n) {
   shuffle(pool).forEach(function (q) { if (picked.length < n) take(q); });
   return shuffle(picked).slice(0, n).map(function (q) { return toItem(q); });
 }
-/* 綜合模擬考：自官方歷屆試題中，依各分類「平均」出題（題數不足的分類，缺額由其他分類補足） */
-function mockPool(id) { var off = dedup(poolOf(id, 'off')), all = dedup(bankOf(id)), e = examById(id); return off.length >= Math.min(all.length, e ? e.qn : 1) ? off : all; }
-function balancedPlan(id, n) {
-  var pool = mockPool(id), by = {}, keys = [];
-  pool.forEach(function (q) { var t = q.topic || '綜合'; if (!by[t]) { by[t] = []; keys.push(t); } by[t].push(q); });
-  var plan = keys.map(function (t) { return { t: t, avail: by[t].length, n: 0, qs: by[t] }; });
-  var order = plan.slice().sort(function (a, b) { return b.avail - a.avail; });
-  var left = Math.min(n, pool.length);
-  while (left > 0) {
-    var moved = false;
-    for (var i = 0; i < order.length && left > 0; i++) if (order[i].n < order[i].avail) { order[i].n++; left--; moved = true; }
-    if (!moved) break;
-  }
-  return plan;
+/* ================= 綜合模擬考：題目來源 × 出題分布 =================
+ * 來源 src：book＝115 題庫、off＝官方歷屆考古題、all＝混合（兩者合併去重）
+ * 分布 dist：even＝各分類平均、rand＝完全隨機、ratio＝依 113～115 年官方試題各分類比例
+ * 分類一律用歷屆考古題的主題（題庫題目以 cat 欄位對應），三種來源才能用同一套分類配題 */
+var MSRC = { book: 1, off: 1, all: 1 }, MDIST = { even: 1, rand: 1, ratio: 1 };
+var RATIO_Y = [113, 115];
+function catOf(q) { return q.cat || q.topic || '綜合'; }
+function hasBook(id) { return poolOf(id, 'book').length > 0; }
+function mockOpt(id, d) {
+  var o = store.get(KEY.mopt, null) || {};
+  var src = (d && MSRC[d.src]) ? d.src : (MSRC[o.src] ? o.src : 'book');  /* 預設：115 題庫＋平均（沒有題庫的科目改用考古題） */
+  var dist = (d && MDIST[d.dist]) ? d.dist : (MDIST[o.dist] ? o.dist : 'even');
+  if (src !== 'off' && !hasBook(id)) src = 'off';
+  return { src: src, dist: dist };
 }
-function drawBalanced(id, n) {
-  var out = [];
-  balancedPlan(id, n).forEach(function (p) { out = out.concat(shuffle(p.qs).slice(0, p.n)); });
+function mockPool(id, src) {
+  var p = dedup(poolOf(id, src || 'off'));
+  return p.length ? p : dedup(bankOf(id));
+}
+/* 113～115 年官方試題各分類題數（依試卷 qids 統計，同一題出現在多份試卷就算多次） */
+var _RATIO = {};
+function pastRatio(id) {
+  if (_RATIO[id]) return _RATIO[id];
+  var c = {}, n = 0, np = 0;
+  papersOf(id).forEach(function (p) {
+    if (!(p.yROC >= RATIO_Y[0] && p.yROC <= RATIO_Y[1]) || !p.qids) return;
+    np++;
+    p.qids.forEach(function (qid) { var q = rawById(qid); if (q) { var t = catOf(q); c[t] = (c[t] || 0) + 1; n++; } });
+  });
+  return (_RATIO[id] = { c: c, n: n, papers: np });
+}
+function mockSrcName(id, src) {
+  return src === 'book' ? ((examById(id) || {}).bookName || '書籍題庫') : (src === 'all' ? '混合' : '考古題');
+}
+function mockDistName(dist) { return { even: '平均', rand: '完全隨機', ratio: '依 ' + RATIO_Y[0] + '～' + RATIO_Y[1] + ' 考古比例' }[dist] || ''; }
+/* 配題：依目標題數（平均＝各分類相同；比例＝依 113～115 占比）逐題分給「離目標最遠、且還有題目」的分類 */
+function mockPlan(id, n, src, dist) {
+  var pool = mockPool(id, src), by = {}, keys = [];
+  pool.forEach(function (q) { var t = catOf(q); if (!by[t]) { by[t] = []; keys.push(t); } by[t].push(q); });
+  keys.sort();
+  n = Math.min(n, pool.length);
+  var R = pastRatio(id), useR = dist === 'ratio' && R.n > 0;
+  var plan = keys.map(function (t) {
+    return { t: t, avail: by[t].length, n: 0, qs: by[t], pct: useR ? (R.c[t] || 0) * 100 / R.n : null,
+      exp: dist === 'rand' ? n * by[t].length / pool.length : 0 };
+  });
+  if (dist !== 'rand') {
+    var W = plan.reduce(function (s, p) { return s + (useR ? (R.c[p.t] || 0) : 1); }, 0) || 1;
+    plan.forEach(function (p) { p.tgt = n * (useR ? (R.c[p.t] || 0) : 1) / W; });
+    for (var k = 0; k < n; k++) {
+      var best = null;
+      plan.forEach(function (p) {
+        if (p.n >= p.avail) return;
+        if (!best || p.tgt - p.n > best.tgt - best.n + 1e-9 || (Math.abs(p.tgt - p.n - best.tgt + best.n) <= 1e-9 && p.avail > best.avail)) best = p;
+      });
+      if (!best) break;
+      best.n++;
+    }
+  }
+  return { plan: plan, pool: pool, n: n, ratio: R };
+}
+function drawMock(id, n, src, dist) {
+  var P = mockPlan(id, n, src, dist), out = [];
+  if (dist === 'rand') out = shuffle(P.pool).slice(0, P.n);
+  else P.plan.forEach(function (p) { out = out.concat(shuffle(p.qs).slice(0, p.n)); });
   return shuffle(out).map(function (q) { return toItem(q); });
 }
 /* 書籍題庫章節清單（依題庫原順序） */
@@ -407,7 +454,7 @@ function submit(auto) {
   store.del(KEY.ses);
   var his = store.get(KEY.his, []);
   his.unshift({ examId: S.examId, mode: S.mode, type: S.type || '', src: S.src || '', paper: S.paper || null, label: S.label || '',
-    ts: Date.now(), score: S.score, correct: correct, total: S.total, pass: S.pass,
+    mdist: S.mdist || '', ts: Date.now(), score: S.score, correct: correct, total: S.total, pass: S.pass,
     usedSec: Math.round((S.submittedAt - S.startTs) / 1000),
     detail: S.qs.map(function (q, i) { return { id: q.id, p: q.perm || null, k: S.picked[i] }; }) });
   his = his.slice(0, HIS_MAX);
@@ -640,6 +687,7 @@ function modeName(r) {
   if (r.mode === 'mock') {
     if (r.paper) return '歷屆考題';
     if (r.type === 'weighted') return '模擬考（書籍題庫）';
+    if (r.type === 'balanced' && r.mdist) return '綜合模擬考（' + mockSrcName(r.examId, r.src) + '・' + mockDistName(r.mdist) + '）';
     return '綜合模擬考';
   }
   return { marks: '收藏題練習', wrong: '錯題重練', chapter: '分章練習', map: '學習地圖練習', unseen: '未寫過題目' }[r.type] || '練習';
@@ -647,18 +695,39 @@ function modeName(r) {
 
 /* ================= 綜合模擬考說明 ================= */
 function vIntro(id) {
-  var e = examById(id), n = Math.min(e.qn, mockPool(id).length), plan = balancedPlan(id, e.qn), offN = poolOf(id, 'off').length;
+  var e = examById(id), o = mockOpt(id), P = mockPlan(id, e.qn, o.src, o.dist), n = P.n, book = hasBook(id);
+  var cnt = { book: book ? dedup(poolOf(id, 'book')).length : 0, off: dedup(poolOf(id, 'off')).length, all: dedup(bankOf(id)).length };
+  var R = P.ratio, cats = P.plan.length;
+  var say = '我會從' + (o.src === 'all' ? '考古題＋' + esc(mockSrcName(id, 'book')) : esc(mockSrcName(id, o.src))) + '出題，'
+    + (o.dist === 'even' ? '<b>' + cats + ' 個分類平均分配</b>' : o.dist === 'rand' ? '<b>完全隨機</b>抽題' : '照<b>' + RATIO_Y[0] + '～' + RATIO_Y[1] + ' 年考古題的比例</b>配題') + '，就像真的考試一樣！';
   var h = '<div class="panel intro ' + hueCls(e) + '"><span class="ebadge">' + esc(e.badge) + '</span>'
     + '<div class="intro-top"><div><h2>綜合模擬考</h2><p class="admin">' + esc(e.name) + '｜' + esc(e.admin) + '</p></div>'
-    + pacoSay('study', '我會從' + (offN ? '官方歷屆試題' : '題庫') + '的 <b>' + plan.length + ' 個分類</b>平均出題，就像真的考試一樣！', 'intro-paco') + '</div>'
+    + pacoSay('study', say, 'intro-paco') + '</div>'
     + '<div class="ktiles"><div class="ktile"><span>題數</span><b class="num">' + n + '</b><i>題</i></div>'
     + '<div class="ktile"><span>時間</span><b class="num">' + e.min + '</b><i>分鐘</i></div>'
     + '<div class="ktile"><span>及格</span><b class="num">' + e.pass + '</b><i>分</i></div>'
     + '<div class="ktile"><span>計分</span><b class="num">' + (Math.round(1000 / Math.max(1, e.qn)) / 10) + '</b><i>分／題</i></div>'
-    + '<div class="ktile ' + (/禁止/.test(e.calc) ? 'kno' : 'kyes') + '"><span>計算器</span><b>' + (/禁止/.test(e.calc) ? '禁用' : '可用') + '</b><i>' + (/禁止/.test(e.calc) ? '' : '簡易型') + '</i></div></div>'
-    + '<div class="flabel">出題分布<span class="flsub">每次重新抽題、打散選項</span></div><div class="dist">'
-    + plan.map(function (p) { var s = tShort(p.t); return '<div class="drow"><span class="dno">' + esc(s.no || '•') + '</span><span class="dname">' + esc(s.name) + '</span><b class="num">' + p.n + ' 題</b></div>'; }).join('') + '</div>'
-    + (mockPool(id).length < e.qn ? '<p class="srcnote">⚠️ 目前題庫僅 ' + mockPool(id).length + ' 題，少於正式題數，本次以現有題目出題。</p>' : '')
+    + '<div class="ktile ' + (/禁止/.test(e.calc) ? 'kno' : 'kyes') + '"><span>計算器</span><b>' + (/禁止/.test(e.calc) ? '禁用' : '可用') + '</b><i>' + (/禁止/.test(e.calc) ? '' : '簡易型') + '</i></div></div>';
+  h += '<div class="flabel">題目來源</div>';
+  if (book) h += '<div class="seg mseg" id="segMS">' + ['book', 'off', 'all'].map(function (k) {
+      return '<button data-act="mOpt" data-id="' + id + '" data-k="src" data-v="' + k + '"' + (o.src === k ? ' class="on"' : '') + '>'
+        + { book: '📘 ', off: '📄 ', all: '🔀 ' }[k] + esc(mockSrcName(id, k)) + '<small class="num">（' + cnt[k] + '）</small></button>';
+    }).join('') + '</div>';
+  else h += '<p class="srcnote">本科目前只有官方歷屆考古題（' + cnt.off + ' 題），尚無書籍題庫。</p>';
+  h += '<div class="flabel">出題分布<span class="flsub">每次重新抽題、打散選項</span></div>'
+    + '<div class="seg mseg" id="segMD">' + ['even', 'rand', 'ratio'].map(function (k) {
+      return '<button data-act="mOpt" data-id="' + id + '" data-k="dist" data-v="' + k + '"' + (o.dist === k ? ' class="on"' : '') + '>'
+        + { even: '⚖️ 平均分配', rand: '🎲 完全隨機', ratio: '📊 依 ' + RATIO_Y[0] + '～' + RATIO_Y[1] + ' 考古比例' }[k] + '</button>';
+    }).join('') + '</div>'
+    + '<p class="dnote">' + (o.dist === 'even' ? '每個分類出差不多的題數；題目不夠的分類，缺額由其他分類補上。'
+      : o.dist === 'rand' ? '不分分類，直接從 ' + P.pool.length + ' 題中隨機抽 ' + n + ' 題；題目多的分類比較容易被抽到，每次題數都不同（下方為平均約略題數）。'
+      : '依 ' + RATIO_Y[0] + '～' + RATIO_Y[1] + ' 年共 ' + R.papers + ' 份官方試題（' + R.n + ' 題）各分類的出題比例配題。') + '</p>'
+    + '<div class="dist">' + P.plan.map(function (p) {
+      var sh = tShort(p.t), v = o.dist === 'rand' ? '約 ' + Math.round(p.exp) + ' 題' : p.n + ' 題';
+      return '<div class="drow"><span class="dno">' + esc(sh.no || '•') + '</span><span class="dname">' + esc(sh.name) + '</span>'
+        + (p.pct != null ? '<span class="dpct num">' + p.pct.toFixed(1) + '%</span>' : '') + '<b class="num">' + v + '</b></div>';
+    }).join('') + '</div>'
+    + (P.pool.length < e.qn ? '<p class="srcnote">⚠️ 目前題庫僅 ' + P.pool.length + ' 題，少於正式題數，本次以現有題目出題。</p>' : '')
     + '<ul class="kpoints"><li>⏱ 時間到自動交卷，答錯不倒扣</li><li>🚩 可標記題目、用答題卡跳題</li><li>💾 進度自動暫存，可從首頁接續</li></ul>'
     + '<details class="more"><summary>完整考試規則</summary><dl class="rules"><dt>題型</dt><dd>' + esc(e.split) + '</dd>'
     + '<dt>及格標準</dt><dd class="num">' + e.pass + ' 分合格；單科不得低於 ' + e.floor + ' 分</dd>'
@@ -807,6 +876,7 @@ function sessionMode() {
   if (S.mode === 'mock') {
     if (S.paper) return '歷屆考題';
     if (S.type === 'weighted') return '模擬考 ─ ' + ((examById(S.examId) || {}).bookName || '書籍題庫');
+    if (S.type === 'balanced' && S.mdist) return '綜合模擬考 ─ ' + mockSrcName(S.examId, S.src) + '・' + mockDistName(S.mdist);
     return S.src && S.src !== 'all' ? '模擬考 ─ ' + srcName(S.src) : '綜合模擬考';
   }
   return { marks: '收藏題練習', wrong: '錯題重練', chapter: '分章練習', map: '學習地圖', unseen: '未寫過題目', cbt: 'CBT 精選' }[S.type] || '練習模式';
@@ -1381,9 +1451,14 @@ var ACT = {
   mkF: function (d) { vMarks(d.f || ''); },
 
   startMock: function (d) {
-    var e = examById(d.id), qs = drawBalanced(d.id, e.qn);
+    var e = examById(d.id), o = mockOpt(d.id, d), qs = drawMock(d.id, e.qn, o.src, o.dist);
     if (!qs.length) return;
-    makeSession(d.id, 'mock', qs, { type: 'balanced' });
+    makeSession(d.id, 'mock', qs, { type: 'balanced', src: o.src, mdist: o.dist });
+  },
+  mOpt: function (d) {
+    var o = store.get(KEY.mopt, null) || {}, y = window.scrollY;
+    o[d.k] = d.v; store.set(KEY.mopt, o);
+    vIntro(d.id); window.scrollTo(0, y);
   },
   setN: function (d, t) { custom.n = +d.n; seg('#segN', t); },
   setOrd: function (d, t) { custom.ordered = d.o === '1'; seg('#segO', t); },
@@ -1511,7 +1586,7 @@ var ACT = {
     if (S.type === 'map') return ACT.mapGo({ id: S.examId, t: S.mapTopic });
     if (S.type === 'cbt') return ACT.startCbt({ id: S.examId, chaps: S.cch || [], n: S.cn || 0, ordered: !!S.co });
     if (S.type === 'unseen') return ACT.startUnseen({ id: S.examId, topics: S.utopics || [], n: S.un || 0, ordered: !!S.uo });
-    if (S.mode === 'mock') return ACT.startMock({ id: S.examId });
+    if (S.mode === 'mock') return ACT.startMock({ id: S.examId, src: S.src, dist: S.mdist });
     var pool = dedup(bankOf(S.examId));
     makeSession(S.examId, 'practice', drawQuestions(e, Math.min(S.total, pool.length), {}), {});
   },

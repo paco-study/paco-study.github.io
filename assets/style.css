@@ -770,3 +770,7 @@ details.more .rules{margin-top:8px}
 .qimg img{max-width:100%;height:auto;border:1px solid var(--line,#e2e6ee);border-radius:8px;background:#fff}
 .qimg{margin:10px 0 2px;text-align:center}
 .qimg img{max-width:100%;height:auto;border:1px solid var(--line,#e2e6ee);border-radius:8px;background:#fff}
+/* 綜合模擬考：來源／分布選擇 */
+.mseg button small{font-weight:500;opacity:.75;margin-left:2px}
+.dnote{font-size:13px;color:var(--muted);margin:0 0 8px;line-height:1.6}
+.dpct{flex:none;font-size:12px;color:var(--muted);min-width:44px;text-align:right}
